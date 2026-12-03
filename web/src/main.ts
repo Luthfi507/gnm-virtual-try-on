@@ -188,7 +188,6 @@ async function main(): Promise<void> {
 
   // --- 3D Gizmo Controls ---
   const studioGizmoControls = document.querySelector<HTMLElement>('#studioGizmoControls')!;
-  const arGizmoHint = document.querySelector<HTMLElement>('#arGizmoHint')!;
   const gizmoMoveBtn = document.querySelector<HTMLButtonElement>('#gizmoMove')!;
   const gizmoRotateBtn = document.querySelector<HTMLButtonElement>('#gizmoRotate')!;
   const gizmoScaleBtn = document.querySelector<HTMLButtonElement>('#gizmoScale')!;
@@ -203,7 +202,6 @@ async function main(): Promise<void> {
     gizmoOffBtn.classList.toggle('active', gMode === 'off');
     gizmoSpaceBtn.textContent = viewer.getGizmoSpace() === 'local' ? 'Local' : 'World';
     studioGizmoControls.hidden = viewer.mode !== 'studio';
-    arGizmoHint.hidden = viewer.mode !== 'ar';
   };
 
   const setGizmoMode = (mode: GizmoMode) => {
