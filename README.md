@@ -15,10 +15,10 @@ Includes two versions:
 1. **Dual Render Modes**
    - **3D Puppet Studio**: Stylized GPU-evaluated GNM head with view-space lighting, Fresnel rim, quad wireframe, bloom, and OrbitControls.
    - **AR Webcam Try-On**: Live webcam background with the GNM head acting as a real-time **depth occluder** (`colorWrite: false, depthWrite: true`) so `.obj` temples/brims are naturally occluded behind your face and head.
-2. **Multi-`.obj` Try-On**
-   - Built-in `.obj` + `.mtl` presets (`Round Glasses`, `Cyber Visor`, `Royal Crown`, `Top Hat`, `Cat Ears`).
-   - Drag-and-drop or upload custom `.obj` files (optionally paired with `.mtl` and texture images).
-   - Auto-normalization to head scale, visibility toggles, color tint override, and per-object **Position / Rotation / Scale** controls.
+2. **Multi-Format 3D Try-On (`.obj`, `.glb`, `.gltf`, `.stl`, `.ply`)**
+   - Built-in `.obj` + `.mtl` presets (`Round Glasses`, `Cyber Visor`, `Royal Crown`, `Top Hat`, `Cat Ears`, plus `Procedural Glasses`).
+   - Drag-and-drop, file upload (pair `.obj` with `.mtl` and textures), or load directly from a remote URL.
+   - Auto-normalization to head scale, interactive 3D gizmo (`Move`/`Rotate`/`Scale`), visibility toggles, color tint override, and per-object **Position / Rotation / Scale** controls.
 3. **Custom Character (Parametric & Shader)**
    - Semantic character presets generated from GNM `IdentitySampler`, random identity generator, 12 identity proportion sliders, and **Fit Identity** directly from webcam landmarks.
    - Shader presets (`Cyber Teal`, `Studio Clay`, `Gilded Bronze`, `Neon Synth`) plus color pickers for skin lit/shadow, fill light, rim glow, eye glow, wireframe, and backdrop.
@@ -106,11 +106,18 @@ A root [`vercel.json`](vercel.json) is included so you can deploy directly from 
 
 ### 4. Run the Python Desktop Version
 
+Supports `.obj` (with `.mtl`), `.glb`, `.gltf`, `.ply`, `.stl`, and built-in procedural glasses:
+
 ```bash
 conda activate gnm
 python main.py
+# Or load a specific .obj file:
+python main.py --obj path/to/model.obj
 ```
 
-Press `q` in the preview window to quit.
+Keyboard controls in the preview window:
+- `[` / `]` (or `p` / `n`): switch between discovered `.obj` / `.glb` / procedural models
+- `W` / `A` / `S` / `D` and `Z` / `X`: adjust 3D offset (X/Y/Z)
+- `+` / `-`: scale object, `R`: reset transform, `Q`: quit
 
 > **Note:** Only one process can open `/dev/video0` at a time. Make sure the desktop script is closed before starting the webcam in the browser (and vice versa).

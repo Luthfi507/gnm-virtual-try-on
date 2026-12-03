@@ -1,11 +1,14 @@
 /**
- * Loads, normalizes, and manages multiple .obj (+ optional .mtl / texture) accessories
+ * Loads, normalizes, and manages multiple 3D accessories (.obj + .mtl/textures, .glb, .gltf, .stl, .ply)
  * attached to the face-centered head coordinate frame.
  */
 
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 
 export interface ObjTransform {
   position: [number, number, number];
@@ -71,6 +74,8 @@ export const OBJ_PRESETS: ObjPresetSpec[] = [
   },
 ];
 
+const MODEL_EXT_RE = /\.(obj|glb|gltf|stl|ply)$/i;
+
 function cloneTransform(t: ObjTransform): ObjTransform {
   return {
     position: [...t.position],
@@ -79,9 +84,13 @@ function cloneTransform(t: ObjTransform): ObjTransform {
   };
 }
 
-function normalizeObjectToHeadScale(object: THREE.Object3D, targetExtent = 0.16): void {
+function normalizeObjectToHeadScale(object: THREE.Object3D, targetExtent = 0.16): THREE.Group {
+  object.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(object);
-  if (box.isEmpty()) return;
+  const wrapper = new THREE.Group();
+  wrapper.add(object);
+  if (box.isEmpty()) return wrapper;
+
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z, 1e-5);
@@ -89,6 +98,7 @@ function normalizeObjectToHeadScale(object: THREE.Object3D, targetExtent = 0.16)
 
   object.position.sub(center).multiplyScalar(scale);
   object.scale.multiplyScalar(scale);
+  return wrapper;
 }
 
 function ensureCleanMaterials(root: THREE.Object3D): void {
@@ -100,7 +110,7 @@ function ensureCleanMaterials(root: THREE.Object3D): void {
     const mats = Array.isArray(child.material) ? child.material : [child.material];
     const upgraded = mats.map((mat) => {
       if (!mat) {
-        return new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.4, metalness: 0.2 });
+        return new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.4, metalness: 0.2, side: THREE.DoubleSide });
       }
       if (mat instanceof THREE.MeshPhongMaterial) {
         const std = new THREE.MeshStandardMaterial({
@@ -122,6 +132,21 @@ function ensureCleanMaterials(root: THREE.Object3D): void {
   });
 }
 
+function findMatchingMtl(objFile: File, objText: string, fileMap: Map<string, File>): File | undefined {
+  const mtlMatch = objText.match(/^\s*mtllib\s+(.+)$/im);
+  if (mtlMatch) {
+    const refName = mtlMatch[1].trim().split(/[\\/]/).pop()?.toLowerCase();
+    if (refName && fileMap.has(refName)) return fileMap.get(refName);
+  }
+  const stemMtl = `${objFile.name.replace(/\.obj$/i, '').toLowerCase()}.mtl`;
+  if (fileMap.has(stemMtl)) return fileMap.get(stemMtl);
+
+  for (const [name, file] of fileMap.entries()) {
+    if (name.endsWith('.mtl')) return file;
+  }
+  return undefined;
+}
+
 export class ObjAccessoryManager {
   readonly root = new THREE.Group();
   readonly items: AttachedObjItem[] = [];
@@ -140,53 +165,197 @@ export class ObjAccessoryManager {
     return this.registerItem(preset.name, `preset:${preset.id}`, mesh, preset.defaultTransform);
   }
 
+  addProceduralGlasses(): AttachedObjItem {
+    const group = new THREE.Group();
+    const width = 0.145;
+    const lensR = width * 0.21;
+    const bridgeW = width * 0.14;
+    const templeLen = width * 0.85;
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x1e222b,
+      roughness: 0.35,
+      metalness: 0.45,
+      side: THREE.DoubleSide,
+    });
+
+    for (const sign of [-1, 1]) {
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(lensR, 0.0038, 14, 36), frameMat.clone());
+      rim.position.set(sign * (lensR + bridgeW / 2), 0, 0);
+      group.add(rim);
+
+      const temple = new THREE.Mesh(new THREE.BoxGeometry(0.0045, 0.0055, templeLen), frameMat.clone());
+      temple.position.set(sign * (2 * lensR + bridgeW / 2), 0.004, -templeLen / 2);
+      group.add(temple);
+    }
+
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(bridgeW + 0.004, 0.0045, 0.0045), frameMat);
+    bridge.position.set(0, 0.004, 0);
+    group.add(bridge);
+    ensureCleanMaterials(group);
+
+    return this.registerItem(
+      'Procedural Glasses',
+      'preset:procedural_glasses',
+      group,
+      { position: [0, 0.032, 0.038], rotationDeg: [0, 0, 0], scale: 1.0 },
+    );
+  }
+
+  async addFromUrl(rawUrl: string): Promise<AttachedObjItem> {
+    const url = rawUrl.trim();
+    if (!url) throw new Error('Masukkan URL file 3D terlebih dahulu.');
+    const cleanPath = url.split('?')[0].split('#')[0];
+    const ext = cleanPath.split('.').pop()?.toLowerCase() ?? '';
+    const baseName = cleanPath.split('/').pop() || 'Remote Model';
+
+    let loaded: THREE.Object3D;
+    if (ext === 'obj') {
+      const objLoader = new OBJLoader();
+      const mtlUrl = url.replace(/\.obj(\?.*)?$/i, '.mtl$1');
+      try {
+        const res = await fetch(mtlUrl);
+        if (res.ok) {
+          const mtlText = await res.text();
+          const mtlLoader = new MTLLoader();
+          const baseDir = cleanPath.slice(0, cleanPath.lastIndexOf('/') + 1);
+          const mats = mtlLoader.parse(mtlText, baseDir);
+          mats.preload();
+          objLoader.setMaterials(mats);
+        }
+      } catch {
+        // Optional .mtl may not exist for remote .obj
+      }
+      loaded = await objLoader.loadAsync(url);
+    } else if (ext === 'glb' || ext === 'gltf') {
+      const gltf = await new GLTFLoader().loadAsync(url);
+      loaded = gltf.scene;
+    } else if (ext === 'stl') {
+      const geo = await new STLLoader().loadAsync(url);
+      loaded = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.4, metalness: 0.25 }),
+      );
+    } else if (ext === 'ply') {
+      const geo = await new PLYLoader().loadAsync(url);
+      const hasColor = Boolean(geo.attributes.color);
+      loaded = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({
+          color: hasColor ? 0xffffff : 0xcfd8dc,
+          vertexColors: hasColor,
+          roughness: 0.45,
+          metalness: 0.15,
+        }),
+      );
+    } else {
+      throw new Error(`Format URL tidak didukung (.${ext || '?'}). Gunakan .obj, .glb, .gltf, .stl, atau .ply.`);
+    }
+
+    const normalized = normalizeObjectToHeadScale(loaded, 0.16);
+    ensureCleanMaterials(normalized);
+    return this.registerItem(
+      baseName.replace(MODEL_EXT_RE, ''),
+      `url:${url}`,
+      normalized,
+      { position: [0, 0.03, 0.04], rotationDeg: [0, 0, 0], scale: 1.0 },
+    );
+  }
+
   async addFromFiles(files: FileList | File[]): Promise<AttachedObjItem[]> {
     const fileArray = Array.from(files);
-    const objFiles = fileArray.filter((f) => f.name.toLowerCase().endsWith('.obj'));
-    if (objFiles.length === 0) {
-      throw new Error('Pilih minimal satu file .obj');
+    const modelFiles = fileArray.filter((f) => MODEL_EXT_RE.test(f.name));
+    if (modelFiles.length === 0) {
+      throw new Error('Pilih minimal satu file 3D (.obj, .glb, .gltf, .stl, atau .ply).');
     }
 
+    const fileMap = new Map<string, File>();
     const blobUrls = new Map<string, string>();
     for (const file of fileArray) {
-      blobUrls.set(file.name.toLowerCase(), URL.createObjectURL(file));
+      const lower = file.name.toLowerCase();
+      fileMap.set(lower, file);
+      blobUrls.set(lower, URL.createObjectURL(file));
     }
 
+    let pendingLoads = 0;
+    let allParsed = false;
+    const maybeRevoke = () => {
+      if (allParsed && pendingLoads <= 0) {
+        setTimeout(() => {
+          for (const url of blobUrls.values()) URL.revokeObjectURL(url);
+        }, 1500);
+      }
+    };
+
     const manager = new THREE.LoadingManager();
+    manager.onStart = () => {
+      pendingLoads++;
+    };
+    manager.onLoad = () => {
+      pendingLoads = 0;
+      maybeRevoke();
+    };
     manager.setURLModifier((url) => {
       const base = url.split('/').pop()?.split('\\').pop()?.toLowerCase() ?? '';
       return blobUrls.get(base) ?? url;
     });
 
-    const mtlFile = fileArray.find((f) => f.name.toLowerCase().endsWith('.mtl'));
-    let preloadedMaterials: MTLLoader.MaterialCreator | null = null;
-    if (mtlFile) {
-      const mtlLoader = new MTLLoader(manager);
-      const mtlText = await mtlFile.text();
-      preloadedMaterials = mtlLoader.parse(mtlText, '');
-      preloadedMaterials.preload();
-    }
-
     const added: AttachedObjItem[] = [];
-    for (const objFile of objFiles) {
-      const objLoader = new OBJLoader(manager);
-      if (preloadedMaterials) objLoader.setMaterials(preloadedMaterials);
-      const text = await objFile.text();
-      const mesh = objLoader.parse(text);
-      normalizeObjectToHeadScale(mesh, 0.16);
-      ensureCleanMaterials(mesh);
+    for (const file of modelFiles) {
+      const lower = file.name.toLowerCase();
+      let loaded: THREE.Object3D;
 
-      const cleanName = objFile.name.replace(/\.obj$/i, '');
+      if (lower.endsWith('.obj')) {
+        const objText = await file.text();
+        const objLoader = new OBJLoader(manager);
+        const mtlFile = findMatchingMtl(file, objText, fileMap);
+        if (mtlFile) {
+          const mtlLoader = new MTLLoader(manager);
+          const mats = mtlLoader.parse(await mtlFile.text(), '');
+          mats.preload();
+          objLoader.setMaterials(mats);
+        }
+        loaded = objLoader.parse(objText);
+      } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+        const buffer = await file.arrayBuffer();
+        const gltf = await new GLTFLoader(manager).parseAsync(buffer, '');
+        loaded = gltf.scene;
+      } else if (lower.endsWith('.stl')) {
+        const buffer = await file.arrayBuffer();
+        const geo = new STLLoader().parse(buffer);
+        loaded = new THREE.Mesh(
+          geo,
+          new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.4, metalness: 0.25 }),
+        );
+      } else {
+        const buffer = await file.arrayBuffer();
+        const geo = new PLYLoader().parse(buffer);
+        const hasColor = Boolean(geo.attributes.color);
+        loaded = new THREE.Mesh(
+          geo,
+          new THREE.MeshStandardMaterial({
+            color: hasColor ? 0xffffff : 0xcfd8dc,
+            vertexColors: hasColor,
+            roughness: 0.45,
+            metalness: 0.15,
+          }),
+        );
+      }
+
+      const normalized = normalizeObjectToHeadScale(loaded, 0.16);
+      ensureCleanMaterials(normalized);
+
+      const cleanName = file.name.replace(MODEL_EXT_RE, '');
       const item = this.registerItem(
         cleanName,
-        `upload:${objFile.name}`,
-        mesh,
+        `upload:${file.name}`,
+        normalized,
         { position: [0, 0.03, 0.04], rotationDeg: [0, 0, 0], scale: 1.0 },
       );
       added.push(item);
     }
 
-    for (const url of blobUrls.values()) URL.revokeObjectURL(url);
+    allParsed = true;
+    maybeRevoke();
     return added;
   }
 

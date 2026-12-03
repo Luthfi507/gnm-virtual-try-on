@@ -358,7 +358,7 @@ async function main(): Promise<void> {
   // =========================================================================
   const tabObjects = document.querySelector<HTMLElement>('#tab-objects')!;
 
-  tabObjects.append(el('h2', undefined, 'Preset .OBJ Objects'));
+  tabObjects.append(el('h2', undefined, 'Preset 3D Objects (.OBJ)'));
   const presetGroup = el('div', 'group');
   const presetBtns = el('div', 'buttons');
   for (const preset of OBJ_PRESETS) {
@@ -374,21 +374,28 @@ async function main(): Promise<void> {
     });
     presetBtns.append(btn);
   }
+  const procBtn = el('button', 'btn', '+ Procedural Glasses');
+  procBtn.addEventListener('click', () => {
+    const item = accessories.addProceduralGlasses();
+    selectedItemId = item.id;
+    refreshObjectsUi();
+  });
+  presetBtns.append(procBtn);
   presetGroup.append(presetBtns);
   tabObjects.append(presetGroup);
 
-  tabObjects.append(el('h2', undefined, 'Upload Custom .OBJ (+ .MTL / Texture)'));
+  tabObjects.append(el('h2', undefined, 'Upload 3D (.OBJ / .GLB / .STL / .PLY)'));
   const uploadGroup = el('div', 'group');
   const fileInput = el('input');
   fileInput.type = 'file';
   fileInput.multiple = true;
-  fileInput.accept = '.obj,.mtl,.png,.jpg,.jpeg,.webp';
+  fileInput.accept = '.obj,.mtl,.glb,.gltf,.stl,.ply,.png,.jpg,.jpeg,.webp';
   fileInput.style.display = 'none';
 
   const dropzone = el(
     'div',
     'dropzone',
-    'Klik atau drag-and-drop file .obj di sini (boleh pilih bersamaan dengan .mtl & gambar tekstur)',
+    'Klik atau drag-and-drop file .obj / .glb / .stl / .ply di sini (untuk .obj boleh pilih bersamaan dengan .mtl & tekstur)',
   );
   dropzone.addEventListener('click', () => fileInput.click());
   dropzone.addEventListener('dragover', (e) => {
@@ -420,7 +427,33 @@ async function main(): Promise<void> {
       fileInput.value = '';
     }
   });
-  uploadGroup.append(fileInput, dropzone);
+
+  const urlRow = el('div', 'url-row');
+  const urlInput = el('input');
+  urlInput.type = 'url';
+  urlInput.placeholder = 'https://.../model.obj atau .glb';
+  const urlBtn = el('button', 'btn', 'Load URL');
+  urlBtn.style.flex = '0 0 auto';
+  const handleUrlLoad = async () => {
+    try {
+      urlBtn.disabled = true;
+      const item = await accessories.addFromUrl(urlInput.value);
+      selectedItemId = item.id;
+      urlInput.value = '';
+      refreshObjectsUi();
+    } catch (err) {
+      verifyEl.textContent = `Load URL failed: ${String(err)}`;
+    } finally {
+      urlBtn.disabled = false;
+    }
+  };
+  urlBtn.addEventListener('click', () => void handleUrlLoad());
+  urlInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void handleUrlLoad();
+  });
+  urlRow.append(urlInput, urlBtn);
+
+  uploadGroup.append(fileInput, dropzone, urlRow);
   tabObjects.append(uploadGroup);
 
   tabObjects.append(el('h2', undefined, 'Attached Objects'));
