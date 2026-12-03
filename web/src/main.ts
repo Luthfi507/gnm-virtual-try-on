@@ -11,7 +11,6 @@ import { loadGnmModel } from './gnm/model.ts';
 import { FaceRetargeter } from './gnm/retarget.ts';
 import {
   STYLE_PRESETS,
-  type CharacterIdentityPreset,
   type CharacterStyle,
 } from './scene/character.ts';
 import {
@@ -62,39 +61,62 @@ function addSlider(
 ): { input: HTMLInputElement; setDisplay: (val: number) => void } {
   const row = el('div', 'row');
   const name = el('label', 'name', label);
-  const readout = el('span', 'value', value.toFixed(decimals));
-  const input = el('input');
-  input.type = 'range';
-  input.min = String(min);
-  input.max = String(max);
-  input.step = String(step);
-  input.value = String(value);
+
+  const rangeInput = el('input');
+  rangeInput.type = 'range';
+  rangeInput.min = String(min);
+  rangeInput.max = String(max);
+  rangeInput.step = String(step);
+  rangeInput.value = String(value);
+
+  const numInput = el('input', 'value-input');
+  numInput.type = 'number';
+  numInput.min = String(min);
+  numInput.max = String(max);
+  numInput.step = 'any';
+  numInput.value = value.toFixed(decimals);
+  numInput.setAttribute('aria-label', `${label} value`);
+
+  const clampVal = (v: number) => Math.min(max, Math.max(min, v));
 
   const setDisplay = (v: number) => {
-    input.value = String(v);
-    readout.textContent = v.toFixed(decimals);
+    const clamped = clampVal(v);
+    rangeInput.value = String(clamped);
+    if (document.activeElement !== numInput) {
+      numInput.value = clamped.toFixed(decimals);
+    }
   };
 
-  input.addEventListener('input', () => {
-    const next = Number(input.value);
-    readout.textContent = next.toFixed(decimals);
+  rangeInput.addEventListener('input', () => {
+    const next = Number(rangeInput.value);
+    numInput.value = next.toFixed(decimals);
     onInput(next);
   });
 
-  row.append(name, input, readout);
-  parent.append(row);
-  return { input, setDisplay };
-}
+  numInput.addEventListener('input', () => {
+    const raw = numInput.value.trim();
+    if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = clampVal(parsed);
+    rangeInput.value = String(clamped);
+    onInput(clamped);
+  });
 
-async function loadIdentityPresets(): Promise<CharacterIdentityPreset[]> {
-  try {
-    const res = await fetch('assets/character_presets.json');
-    if (!res.ok) return [];
-    const data = (await res.json()) as { presets?: CharacterIdentityPreset[] };
-    return data.presets ?? [];
-  } catch {
-    return [];
-  }
+  const commitTypedValue = () => {
+    const parsed = Number(numInput.value);
+    const clamped = Number.isFinite(parsed) ? clampVal(parsed) : Number(rangeInput.value);
+    rangeInput.value = String(clamped);
+    numInput.value = clamped.toFixed(decimals);
+    onInput(clamped);
+  };
+
+  numInput.addEventListener('change', commitTypedValue);
+  numInput.addEventListener('blur', commitTypedValue);
+
+  row.append(name, rangeInput, numInput);
+  parent.append(row);
+  return { input: rangeInput, setDisplay };
 }
 
 function setupTabs(): void {
@@ -125,10 +147,7 @@ async function main(): Promise<void> {
 
   statusEl.textContent = 'Loading GNM assets (18 MB)...';
   const gnmAssetsBase = import.meta.env.VITE_GNM_ASSETS_URL?.trim() || 'assets';
-  const [model, identityPresets] = await Promise.all([
-    loadGnmModel(gnmAssetsBase),
-    loadIdentityPresets(),
-  ]);
+  const model = await loadGnmModel(gnmAssetsBase);
 
   const accessories = new ObjAccessoryManager();
   const viewer = new DualModeViewer(canvas, model, accessories);
@@ -395,7 +414,7 @@ async function main(): Promise<void> {
   const dropzone = el(
     'div',
     'dropzone',
-    'Klik atau drag-and-drop file .obj / .glb / .stl / .ply di sini (untuk .obj boleh pilih bersamaan dengan .mtl & tekstur)',
+    'Click or drag-and-drop .obj / .glb / .stl / .ply files here (for .obj files, you can select .mtl and texture files together)',
   );
   dropzone.addEventListener('click', () => fileInput.click());
   dropzone.addEventListener('dragover', (e) => {
@@ -618,20 +637,8 @@ async function main(): Promise<void> {
   // =========================================================================
   const tabChar = document.querySelector<HTMLElement>('#tab-character')!;
 
-  tabChar.append(el('h2', undefined, 'Character Identity Preset'));
+  tabChar.append(el('h2', undefined, 'Character Identity'));
   const presetCharGroup = el('div', 'group');
-  const charSelect = el('select');
-  for (const preset of identityPresets) {
-    const opt = el('option');
-    opt.value = preset.id;
-    opt.textContent = preset.name;
-    charSelect.append(opt);
-  }
-  charSelect.addEventListener('change', () => {
-    const found = identityPresets.find((p) => p.id === charSelect.value);
-    if (found) applyIdentityVector(found.identity);
-  });
-
   const charBtns = el('div', 'buttons');
   const randomCharBtn = el('button', 'btn', 'Random Character');
   randomCharBtn.addEventListener('click', () => {
@@ -643,11 +650,10 @@ async function main(): Promise<void> {
   });
   const resetCharBtn = el('button', 'btn', 'Neutral Face');
   resetCharBtn.addEventListener('click', () => {
-    charSelect.value = 'neutral';
     applyIdentityVector(new Float32Array(model.identityDim));
   });
   charBtns.append(randomCharBtn, resetCharBtn);
-  presetCharGroup.append(charSelect, charBtns);
+  presetCharGroup.append(charBtns);
   tabChar.append(presetCharGroup);
 
   tabChar.append(el('h2', undefined, 'Identity Proportions'));

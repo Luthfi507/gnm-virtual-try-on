@@ -276,7 +276,7 @@ h2:first-child {
 
 .row {
   display: grid;
-  grid-template-columns: 102px 1fr 44px;
+  grid-template-columns: 96px 1fr 58px;
   align-items: center;
   gap: 8px;
 }
@@ -289,10 +289,28 @@ h2:first-child {
   font-size: 11px;
 }
 
-.value {
+.value-input {
+  width: 100%;
+  background: rgba(9, 13, 33, 0.9);
   color: var(--text);
-  text-align: right;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  font: inherit;
   font-size: 11px;
+  text-align: right;
+  padding: 2px 5px;
+  -moz-appearance: textfield;
+}
+
+.value-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.value-input::-webkit-outer-spin-button,
+.value-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 input[type="range"] {
