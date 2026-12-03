@@ -105,6 +105,30 @@ body {
   border-color: rgba(155, 60, 161, 0.7);
 }
 
+/* --- 3D Gizmo Floating Bar ----------------------------------------------- */
+
+#gizmoBar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 5;
+}
+
+.gizmo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.gizmo-hint {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
 /* --- HUD & PiP Camera ---------------------------------------------------- */
 
 #hud {
@@ -442,6 +466,15 @@ button.btn.primary {
 }
 
 /* --- Responsive Layout --------------------------------------------------- */
+
+@media (max-width: 1120px) {
+  #gizmoBar {
+    top: 64px;
+    bottom: auto;
+    left: 16px;
+    transform: none;
+  }
+}
 
 @media (max-width: 820px) {
   #app {

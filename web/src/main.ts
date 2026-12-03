@@ -19,7 +19,7 @@ import {
   ObjAccessoryManager,
   type AttachedObjItem,
 } from './scene/obj_manager.ts';
-import { DualModeViewer, type RenderMode } from './scene/viewer.ts';
+import { DualModeViewer, type GizmoMode, type RenderMode } from './scene/viewer.ts';
 import { CameraController } from './tracking/camera.ts';
 
 interface AppState {
@@ -165,6 +165,69 @@ async function main(): Promise<void> {
   const poseResetters: (() => void)[] = [];
   let selectedItemId: string | null = null;
   let refreshObjectsUi = () => {};
+  let syncActiveTransformSliders: (item: AttachedObjItem) => void = () => {};
+
+  // --- 3D Gizmo Controls ---
+  const studioGizmoControls = document.querySelector<HTMLElement>('#studioGizmoControls')!;
+  const arGizmoHint = document.querySelector<HTMLElement>('#arGizmoHint')!;
+  const gizmoMoveBtn = document.querySelector<HTMLButtonElement>('#gizmoMove')!;
+  const gizmoRotateBtn = document.querySelector<HTMLButtonElement>('#gizmoRotate')!;
+  const gizmoScaleBtn = document.querySelector<HTMLButtonElement>('#gizmoScale')!;
+  const gizmoSpaceBtn = document.querySelector<HTMLButtonElement>('#gizmoSpace')!;
+  const gizmoOffBtn = document.querySelector<HTMLButtonElement>('#gizmoOff')!;
+
+  const updateGizmoUi = () => {
+    const gMode = viewer.getGizmoMode();
+    gizmoMoveBtn.classList.toggle('active', gMode === 'translate');
+    gizmoRotateBtn.classList.toggle('active', gMode === 'rotate');
+    gizmoScaleBtn.classList.toggle('active', gMode === 'scale');
+    gizmoOffBtn.classList.toggle('active', gMode === 'off');
+    gizmoSpaceBtn.textContent = viewer.getGizmoSpace() === 'local' ? 'Local' : 'World';
+    studioGizmoControls.hidden = viewer.mode !== 'studio';
+    arGizmoHint.hidden = viewer.mode !== 'ar';
+  };
+
+  const setGizmoMode = (mode: GizmoMode) => {
+    viewer.setGizmoMode(mode);
+    updateGizmoUi();
+  };
+
+  gizmoMoveBtn.addEventListener('click', () => setGizmoMode('translate'));
+  gizmoRotateBtn.addEventListener('click', () => setGizmoMode('rotate'));
+  gizmoScaleBtn.addEventListener('click', () => setGizmoMode('scale'));
+  gizmoOffBtn.addEventListener('click', () => {
+    setGizmoMode(viewer.getGizmoMode() === 'off' ? 'translate' : 'off');
+  });
+  gizmoSpaceBtn.addEventListener('click', () => {
+    viewer.setGizmoSpace(viewer.getGizmoSpace() === 'local' ? 'world' : 'local');
+    updateGizmoUi();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (viewer.mode !== 'studio') return;
+    const key = e.key.toLowerCase();
+    if (key === 'w' || key === 'g') setGizmoMode('translate');
+    else if (key === 'e' || key === 'r') setGizmoMode('rotate');
+    else if (key === 's') setGizmoMode('scale');
+    else if (key === 'q') setGizmoMode(viewer.getGizmoMode() === 'off' ? 'translate' : 'off');
+    else if (key === 'l') {
+      viewer.setGizmoSpace(viewer.getGizmoSpace() === 'local' ? 'world' : 'local');
+      updateGizmoUi();
+    }
+  });
+
+  viewer.onObjectSelected = (item) => {
+    selectedItemId = item.id;
+    refreshObjectsUi();
+  };
+
+  viewer.onObjectTransformed = (item) => {
+    if (item.id === selectedItemId) {
+      syncActiveTransformSliders(item);
+    }
+  };
 
   const syncIdentitySliders = () => {
     identitySliderUpdaters.forEach((fn, i) => fn(state.identity[i] ?? 0));
@@ -221,6 +284,7 @@ async function main(): Promise<void> {
     modeStudioBtn.classList.toggle('active', mode === 'studio');
     modeArBtn.classList.toggle('active', mode === 'ar');
     viewer.setMode(mode, mirror);
+    updateGizmoUi();
     camera.drawPip = mode === 'studio';
     pipCanvas.style.display = mode === 'studio' ? 'block' : 'none';
     pipStatus.style.display = mode === 'studio' ? 'block' : 'none';
@@ -378,38 +442,49 @@ async function main(): Promise<void> {
   const renderSelectedTransform = (item: AttachedObjItem | undefined) => {
     transformGroup.replaceChildren();
     if (!item) {
+      syncActiveTransformSliders = () => {};
       transformGroup.append(el('div', 'name', 'Pilih atau tambahkan objek .obj untuk diatur.'));
       return;
     }
 
+    const posUpdaters: ((v: number) => void)[] = [];
     const axes: [string, 0 | 1 | 2][] = [
       ['Pos X (m)', 0],
       ['Pos Y (m)', 1],
       ['Pos Z (m)', 2],
     ];
     for (const [label, idx] of axes) {
-      addSlider(transformGroup, label, -0.25, 0.25, 0.002, item.transform.position[idx], 3, (v) => {
+      const s = addSlider(transformGroup, label, -0.35, 0.35, 0.002, item.transform.position[idx], 3, (v) => {
         item.transform.position[idx] = v;
         accessories.applyTransform(item);
       });
+      posUpdaters.push(s.setDisplay);
     }
 
+    const rotUpdaters: ((v: number) => void)[] = [];
     const rotAxes: [string, 0 | 1 | 2][] = [
       ['Rot X (deg)', 0],
       ['Rot Y (deg)', 1],
       ['Rot Z (deg)', 2],
     ];
     for (const [label, idx] of rotAxes) {
-      addSlider(transformGroup, label, -180, 180, 1, item.transform.rotationDeg[idx], 0, (v) => {
+      const s = addSlider(transformGroup, label, -180, 180, 1, item.transform.rotationDeg[idx], 0, (v) => {
         item.transform.rotationDeg[idx] = v;
         accessories.applyTransform(item);
       });
+      rotUpdaters.push(s.setDisplay);
     }
 
-    addSlider(transformGroup, 'Scale', 0.15, 2.8, 0.01, item.transform.scale, 2, (v) => {
+    const scaleSlider = addSlider(transformGroup, 'Scale', 0.15, 2.8, 0.01, item.transform.scale, 2, (v) => {
       item.transform.scale = v;
       accessories.applyTransform(item);
     });
+
+    syncActiveTransformSliders = (updated) => {
+      posUpdaters.forEach((fn, i) => fn(updated.transform.position[i]));
+      rotUpdaters.forEach((fn, i) => fn(updated.transform.rotationDeg[i]));
+      scaleSlider.setDisplay(updated.transform.scale);
+    };
 
     const tintRow = el('div', 'color-item');
     const tintLabel = el('label', 'check-row');
@@ -446,6 +521,7 @@ async function main(): Promise<void> {
     objListEl.replaceChildren();
     if (accessories.items.length === 0) {
       objListEl.append(el('div', 'name', 'Belum ada objek .obj terpasang.'));
+      viewer.setGizmoTarget(null);
       renderSelectedTransform(undefined);
       return;
     }
@@ -480,7 +556,9 @@ async function main(): Promise<void> {
       objListEl.append(row);
     }
 
-    renderSelectedTransform(accessories.items.find((x) => x.id === selectedItemId));
+    const activeItem = accessories.items.find((x) => x.id === selectedItemId) ?? null;
+    viewer.setGizmoTarget(activeItem);
+    renderSelectedTransform(activeItem ?? undefined);
   };
 
   tabObjects.append(el('h2', undefined, 'AR Occlusion & Alignment'));

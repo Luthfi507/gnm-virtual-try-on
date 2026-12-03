@@ -25,6 +25,19 @@
           </div>
         </header>
 
+        <div id="gizmoBar" class="toolbar-group" role="group" aria-label="3D object transform gizmo">
+          <div id="studioGizmoControls" class="gizmo-controls">
+            <button id="gizmoMove" type="button" class="pill active" title="Move (W)">Move (W)</button>
+            <button id="gizmoRotate" type="button" class="pill" title="Rotate (E)">Rotate (E)</button>
+            <button id="gizmoScale" type="button" class="pill" title="Scale (S)">Scale (S)</button>
+            <button id="gizmoSpace" type="button" class="pill secondary" title="Toggle Local / World (L)">Local</button>
+            <button id="gizmoOff" type="button" class="pill secondary" title="Hide 3D Gizmo (Q)">Hide</button>
+          </div>
+          <div id="arGizmoHint" class="gizmo-hint" hidden>
+            Drag: geser X/Y · Shift+Drag: Z · Scroll: skala
+          </div>
+        </div>
+
         <div id="pipWrap">
           <canvas id="pip" aria-label="Webcam landmark preview"></canvas>
           <div id="pipStatus"></div>

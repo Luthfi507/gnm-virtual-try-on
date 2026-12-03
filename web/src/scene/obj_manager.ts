@@ -200,8 +200,11 @@ export class ObjAccessoryManager {
     group.add(object);
     this.root.add(group);
 
+    const id = `obj-${this.nextId++}`;
+    group.userData.itemId = id;
+
     const item: AttachedObjItem = {
-      id: `obj-${this.nextId++}`,
+      id,
       name,
       source,
       visible: true,
@@ -214,6 +217,46 @@ export class ObjAccessoryManager {
     this.applyTransform(item);
     this.items.push(item);
     return item;
+  }
+
+  findItemByObject(object: THREE.Object3D): AttachedObjItem | undefined {
+    let curr: THREE.Object3D | null = object;
+    while (curr && curr !== this.root) {
+      const id = curr.userData.itemId as string | undefined;
+      if (id) return this.items.find((x) => x.id === id);
+      curr = curr.parent;
+    }
+    return undefined;
+  }
+
+  syncFromGroup(item: AttachedObjItem, enforceUniformScale = false): void {
+    const { position, rotation, scale } = item.group;
+    item.transform.position = [
+      THREE.MathUtils.clamp(position.x, -0.35, 0.35),
+      THREE.MathUtils.clamp(position.y, -0.35, 0.35),
+      THREE.MathUtils.clamp(position.z, -0.35, 0.35),
+    ];
+    position.set(item.transform.position[0], item.transform.position[1], item.transform.position[2]);
+
+    item.transform.rotationDeg = [
+      THREE.MathUtils.radToDeg(rotation.x),
+      THREE.MathUtils.radToDeg(rotation.y),
+      THREE.MathUtils.radToDeg(rotation.z),
+    ];
+
+    let nextScale: number;
+    if (enforceUniformScale) {
+      const prev = item.transform.scale;
+      const dx = Math.abs(scale.x - prev);
+      const dy = Math.abs(scale.y - prev);
+      const dz = Math.abs(scale.z - prev);
+      const dominant = dx >= dy && dx >= dz ? scale.x : dy >= dz ? scale.y : scale.z;
+      nextScale = THREE.MathUtils.clamp(dominant, 0.15, 2.8);
+      scale.setScalar(nextScale);
+    } else {
+      nextScale = THREE.MathUtils.clamp((scale.x + scale.y + scale.z) / 3, 0.15, 2.8);
+    }
+    item.transform.scale = nextScale;
   }
 
   applyTransform(item: AttachedObjItem): void {

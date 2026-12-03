@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls, type TransformControlsMode } from 'three/examples/jsm/controls/TransformControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -21,9 +22,11 @@ import {
   type CharacterStyle,
   type ComponentPalette,
 } from './character.ts';
-import type { ObjAccessoryManager } from './obj_manager.ts';
+import type { AttachedObjItem, ObjAccessoryManager } from './obj_manager.ts';
 
 export type RenderMode = 'studio' | 'ar';
+export type GizmoMode = TransformControlsMode | 'off';
+export type GizmoSpace = 'local' | 'world';
 
 /** Face center in GNM bind-pose meters (correspondence centroid). */
 const FACE_ANCHOR = new THREE.Vector3(0.0, 0.268, 0.09);
@@ -249,6 +252,8 @@ export class DualModeViewer {
   showOccluderDebug = false;
   arHeadScale = 1.0;
   arHeadOffset = new THREE.Vector3(0, 0, 0);
+  onObjectSelected?: (item: AttachedObjItem) => void;
+  onObjectTransformed?: (item: AttachedObjItem) => void;
 
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -257,8 +262,21 @@ export class DualModeViewer {
 
   // --- Studio Mode ---
   private readonly studioScene = new THREE.Scene();
+  private readonly gizmoScene = new THREE.Scene();
   private readonly studioCamera = new THREE.PerspectiveCamera(28, 1, 0.01, 100);
   private readonly controls: OrbitControls;
+  private readonly transformControls: TransformControls;
+  private readonly raycaster = new THREE.Raycaster();
+  private gizmoMode: GizmoMode = 'translate';
+  private gizmoSpace: GizmoSpace = 'local';
+  private selectedItem: AttachedObjItem | null = null;
+  private arMirror = true;
+  private arDrag: { x: number; y: number } | null = null;
+  private studioDown: { x: number; y: number; gizmoBusy: boolean } | null = null;
+  private readonly tmpDelta = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpPos = new THREE.Vector3();
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
   private readonly bloom: UnrealBloomPass;
@@ -385,6 +403,25 @@ export class DualModeViewer {
     this.controls.dampingFactor = 0.08;
     this.controls.enablePan = false;
 
+    this.transformControls = new TransformControls(this.studioCamera, canvas);
+    this.transformControls.setMode('translate');
+    this.transformControls.setSpace('local');
+    this.transformControls.setSize(0.85);
+    this.gizmoScene.add(this.transformControls.getHelper());
+
+    this.transformControls.addEventListener('dragging-changed', (event) => {
+      const dragging = Boolean((event as { value?: unknown }).value);
+      this.controls.enabled = !dragging && this.mode === 'studio';
+    });
+
+    this.transformControls.addEventListener('objectChange', () => {
+      if (!this.selectedItem) return;
+      this.accessories.syncFromGroup(this.selectedItem, this.gizmoMode === 'scale');
+      this.onObjectTransformed?.(this.selectedItem);
+    });
+
+    this.bindViewportInteractions();
+
     // --- AR Scene Setup ---
     this.arShared = {
       uPositions: { value: this.gpu.positionTexture },
@@ -507,7 +544,8 @@ export class DualModeViewer {
 
   setMode(mode: RenderMode, mirror = true): void {
     this.mode = mode;
-    this.controls.enabled = mode === 'studio';
+    this.arMirror = mirror;
+    this.controls.enabled = mode === 'studio' && !this.transformControls.dragging;
     if (mode === 'studio') {
       this.studioAccessoryAnchor.add(this.accessories.root);
       this.canvas.style.transform = '';
@@ -517,11 +555,162 @@ export class DualModeViewer {
       this.canvas.style.transform = mirror ? 'scaleX(-1)' : '';
       this.renderer.toneMapping = THREE.NoToneMapping;
     }
+    this.refreshGizmoAttachment();
   }
 
   setArMirror(mirror: boolean): void {
+    this.arMirror = mirror;
     if (this.mode === 'ar') {
       this.canvas.style.transform = mirror ? 'scaleX(-1)' : '';
+    }
+  }
+
+  setGizmoTarget(item: AttachedObjItem | null): void {
+    this.selectedItem = item;
+    this.refreshGizmoAttachment();
+  }
+
+  setGizmoMode(mode: GizmoMode): void {
+    this.gizmoMode = mode;
+    if (mode !== 'off') this.transformControls.setMode(mode);
+    this.refreshGizmoAttachment();
+  }
+
+  setGizmoSpace(space: GizmoSpace): void {
+    this.gizmoSpace = space;
+    this.transformControls.setSpace(space);
+  }
+
+  getGizmoMode(): GizmoMode {
+    return this.gizmoMode;
+  }
+
+  getGizmoSpace(): GizmoSpace {
+    return this.gizmoSpace;
+  }
+
+  refreshGizmoAttachment(): void {
+    const canShow =
+      this.mode === 'studio' &&
+      this.gizmoMode !== 'off' &&
+      this.selectedItem !== null &&
+      this.selectedItem.visible;
+
+    if (canShow && this.selectedItem) {
+      this.studioPivot.updateMatrixWorld(true);
+      this.transformControls.enabled = true;
+      this.transformControls.attach(this.selectedItem.group);
+    } else {
+      this.transformControls.detach();
+      this.transformControls.enabled = false;
+    }
+  }
+
+  private bindViewportInteractions(): void {
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (this.mode === 'studio') {
+        if (e.button === 0) {
+          this.studioDown = {
+            x: e.clientX,
+            y: e.clientY,
+            gizmoBusy: this.transformControls.axis !== null || this.transformControls.dragging,
+          };
+        }
+        return;
+      }
+
+      if (e.button === 0 && this.selectedItem?.visible) {
+        this.arDrag = { x: e.clientX, y: e.clientY };
+        this.canvas.setPointerCapture(e.pointerId);
+      }
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (this.mode !== 'ar' || !this.arDrag || !this.selectedItem?.visible) return;
+      const dx = e.clientX - this.arDrag.x;
+      const dy = e.clientY - this.arDrag.y;
+      this.arDrag = { x: e.clientX, y: e.clientY };
+
+      const m = this.arHeadPivot.matrix.elements;
+      const depth = Math.max(0.25, Math.hypot(m[12], m[13], m[14]) || 0.55);
+      const spanY = 2 * depth * Math.tan(THREE.MathUtils.degToRad(this.arCamera.fov / 2));
+      const h = Math.max(this.viewportHeight, 1);
+      const worldDx = (dx / h) * spanY * (this.arMirror ? -1 : 1);
+      const worldDy = -(dy / h) * spanY;
+
+      if (e.shiftKey) {
+        this.tmpDelta.set(0, 0, -worldDy);
+      } else {
+        this.tmpDelta.set(worldDx, worldDy, 0);
+      }
+
+      this.arHeadPivot.matrix.decompose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.tmpDelta.applyQuaternion(this.tmpQuat.invert());
+      const invScale = this.arHeadScale > 1e-4 ? 1 / this.arHeadScale : 1;
+      this.tmpDelta.multiplyScalar(invScale);
+
+      const pos = this.selectedItem.transform.position;
+      pos[0] = THREE.MathUtils.clamp(pos[0] + this.tmpDelta.x, -0.35, 0.35);
+      pos[1] = THREE.MathUtils.clamp(pos[1] + this.tmpDelta.y, -0.35, 0.35);
+      pos[2] = THREE.MathUtils.clamp(pos[2] + this.tmpDelta.z, -0.35, 0.35);
+      this.accessories.applyTransform(this.selectedItem);
+      this.onObjectTransformed?.(this.selectedItem);
+    });
+
+    const endPointer = (e: PointerEvent) => {
+      if (this.mode === 'studio' && this.studioDown && e.button === 0) {
+        const down = this.studioDown;
+        this.studioDown = null;
+        const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+        if (!down.gizmoBusy && !this.transformControls.dragging && moved < 5) {
+          this.pickStudioObject(e.clientX, e.clientY);
+        }
+      }
+      if (this.arDrag) {
+        this.arDrag = null;
+        if (this.canvas.hasPointerCapture(e.pointerId)) {
+          this.canvas.releasePointerCapture(e.pointerId);
+        }
+      }
+    };
+
+    this.canvas.addEventListener('pointerup', endPointer);
+    this.canvas.addEventListener('pointercancel', endPointer);
+
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (this.mode !== 'ar' || !this.selectedItem?.visible) return;
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.0012);
+        this.selectedItem.transform.scale = THREE.MathUtils.clamp(
+          this.selectedItem.transform.scale * factor,
+          0.15,
+          2.8,
+        );
+        this.accessories.applyTransform(this.selectedItem);
+        this.onObjectTransformed?.(this.selectedItem);
+      },
+      { passive: false },
+    );
+  }
+
+  private pickStudioObject(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const pointer = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(pointer, this.studioCamera);
+    const hits = this.raycaster.intersectObjects(this.accessories.root.children, true);
+    for (const hit of hits) {
+      const item = this.accessories.findItemByObject(hit.object);
+      if (item && item.visible) {
+        this.setGizmoTarget(item);
+        this.onObjectSelected?.(item);
+        return;
+      }
     }
   }
 
@@ -594,6 +783,7 @@ export class DualModeViewer {
     this.gpu.update(identity, expression, rotations, translation, correctives);
     const headMatrix = this.gpu.getJointMatrix(this.headJointIndex, this.tmpMatrix);
     this.studioAccessoryAnchor.matrix.copy(headMatrix).multiply(this.faceAnchorMatrix);
+    this.studioPivot.updateMatrixWorld(true);
   }
 
   updateArPose(poseMatrixColMajor: Float32Array | null): void {
@@ -657,6 +847,14 @@ export class DualModeViewer {
       this.finish.uniforms.uTime.value = elapsedSeconds;
       this.controls.update();
       this.composer.render();
+
+      if (this.gizmoMode !== 'off' && this.selectedItem?.visible) {
+        const prevAutoClear = this.renderer.autoClear;
+        this.renderer.autoClear = false;
+        this.renderer.clearDepth();
+        this.renderer.render(this.gizmoScene, this.studioCamera);
+        this.renderer.autoClear = prevAutoClear;
+      }
       return;
     }
 
